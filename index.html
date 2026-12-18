@@ -97,6 +97,39 @@
   }
 
   /* ===== 回覧 ===== */
+  const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+
+  function loadScript(src) {
+    return new Promise((ok, ng) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = () => ng(new Error('PDFの表示機能を読み込めませんでした'));
+      document.head.append(s);
+    });
+  }
+
+  async function renderPdf(dataUrl, container) {
+    if (!window.pdfjsLib) {
+      await loadScript(PDFJS + 'pdf.min.js');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
+    }
+    const bin = atob(dataUrl.split(',')[1]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const pdf = await pdfjsLib.getDocument({ data: bytes }).promise;
+    container.replaceChildren();
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const base = page.getViewport({ scale: 1 });
+      const width = Math.min(1200, (container.clientWidth || 360) * (window.devicePixelRatio || 1) * 1.5);
+      const vp = page.getViewport({ scale: width / base.width });
+      const canvas = h('canvas', { class: 'page' });
+      canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
+      canvas.addEventListener('click', () => canvas.classList.toggle('zoom'));
+      container.append(h('div', { class: 'pagewrap' }, canvas));
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+    }
+  }
+
   async function showKairan(id) {
     const k = await api('getKairan', { id });
     const bottom = h('div', { class: 'bottom' });
@@ -117,19 +150,32 @@
     };
     draw(k.confirmed);
 
+    const pdfJobs = [];
+    const blocks = k.items.map(item => {
+      if (item.type === 'pdf') {
+        const box = h('div', {}, h('p', { class: 'muted center' }, 'PDFを読み込み中…'));
+        pdfJobs.push([item.data, box]);
+        return box;
+      }
+      const img = h('img', { src: item.data, class: 'page', alt: '回覧' });
+      img.addEventListener('click', () => img.classList.toggle('zoom'));
+      return h('div', { class: 'pagewrap' }, img);
+    });
+
     render(
       k.status !== '配信済' ? h('div', { class: 'banner' }, 'プレビュー（未配信）') : null,
       h('div', { class: 'label' }, '回覧板'),
       h('h1', {}, k.title),
       k.sentAt ? h('p', { class: 'muted' }, k.sentAt + ' 配信') : null,
-      h('p', { class: 'muted small' }, '画像をタップすると拡大します'),
-      k.images.map(src => {
-        const img = h('img', { src, class: 'page', alt: '回覧' });
-        img.addEventListener('click', () => img.classList.toggle('zoom'));
-        return h('div', { class: 'pagewrap' }, img);
-      }),
+      h('p', { class: 'muted small' }, 'タップすると拡大します'),
+      blocks,
       bottom
     );
+
+    for (const [data, box] of pdfJobs) {
+      try { await renderPdf(data, box); }
+      catch (e) { box.replaceChildren(h('p', { class: 'error center' }, e.message || 'PDFを表示できませんでした')); }
+    }
   }
 
   /* ===== アンケート ===== */
@@ -215,9 +261,11 @@
       h('h1', {}, s.title),
       s.note ? h('p', {}, s.note) : null,
       s.deadline ? h('p', { class: 'muted' }, '締切：' + s.deadline) : null,
+      s.status !== '配信済' ? h('div', { class: 'banner' }, 'プレビュー（未配信）：この画面からは送信できません') : null,
       prev ? h('div', { class: 'banner info' }, '回答済みです。内容を変更して再送信できます。') : null,
       h('div', { class: 'card' }, form),
-      s.closed ? h('p', { class: 'center error-text' }, 'このアンケートは締め切られました') : [msg, submit]
+      s.status !== '配信済' ? null
+        : s.closed ? h('p', { class: 'center error-text' }, 'このアンケートは締め切られました') : [msg, submit]
     );
     if (s.closed) form.querySelectorAll('button, input, textarea').forEach(el => { el.disabled = true; });
   }
