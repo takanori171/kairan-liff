@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>回覧板</title>
+<style>
+  :root { --g: #06C755; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+         background: #f5f6f7; color: #222; line-height: 1.6; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px 16px 110px; }
+  h1 { font-size: 1.3rem; margin: 4px 0 8px; }
+  .label { color: var(--g); font-weight: bold; font-size: .85rem; }
+  .muted { color: #777; font-size: .9rem; margin: 4px 0; }
+  .small { font-size: .8rem; }
+  .center { text-align: center; }
+  .card { background: #fff; border-radius: 12px; padding: 16px; margin: 12px 0; }
+  .error, .error-text { color: #c00; }
+  .banner { background: #fff4ce; padding: 8px 12px; border-radius: 8px; margin: 8px 0 12px; font-size: .9rem; }
+  .banner.info { background: #e7f7ee; }
+  .pagewrap { overflow: auto; margin: 12px 0; background: #fff; border-radius: 8px; }
+  .page { display: block; width: 100%; }
+  .page.zoom { width: 220%; max-width: none; }
+  .bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+            background: rgba(255,255,255,.96); box-shadow: 0 -2px 8px rgba(0,0,0,.08); }
+  .btn { display: block; width: 100%; max-width: 640px; margin: 16px auto 0; padding: 14px; font-size: 1.05rem;
+         font-weight: bold; color: #fff; background: var(--g); border: none; border-radius: 10px; }
+  .bottom .btn { margin-top: 0; }
+  .btn:disabled { opacity: .6; }
+  .btn.done { background: #9aa0a6; opacity: 1; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid #eee; }
+  .row:last-child { border-bottom: none; }
+  .choices { display: flex; gap: 6px; }
+  .choice { width: 44px; height: 44px; font-size: 1.2rem; border: 1px solid #ccc; border-radius: 8px; background: #fff; color: #222; }
+  .choice.on { background: var(--g); color: #fff; border-color: var(--g); }
+  .radio { font-size: 1.1rem; }
+  .counts { display: flex; gap: 16px; padding: 10px 0; }
+  .counts input { width: 64px; padding: 6px; font-size: 1rem; }
+  textarea { width: 100%; padding: 10px; font-size: 1rem; border: 1px solid #ccc; border-radius: 8px; margin-top: 6px; font-family: inherit; }
+  .q { display: block; font-weight: bold; margin-top: 12px; }
+  .big { font-size: 1.3rem; font-weight: bold; color: var(--g); }
+</style>
+</head>
+<body>
+<main id="app"><p class="muted center">読み込み中…</p></main>
+
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script>
+  // ===== ここを書き換える =====
+  const LIFF_ID = 'ここにLIFF IDを貼る';
+  const GAS_URL = 'https://script.google.com/macros/s/AKfycbyFlbgas9Ba2_kVVeIECvcmXuKhf4sTtdKnB4SBDBwH3Z5UDS24mOdYY85Gz6Mt7XYw/exec';
+  // ============================
+
+  const app = document.getElementById('app');
+  let idToken = '';
+
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => {
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+    });
+    children.flat().forEach(c => { if (c != null && c !== false) el.append(c instanceof Node ? c : String(c)); });
+    return el;
+  }
+  function render(...nodes) {
+    app.replaceChildren(...nodes.flat().filter(n => n != null && n !== false));
+    window.scrollTo(0, 0);
+  }
+  function showError(msg) { render(h('div', { class: 'card error' }, msg)); }
+
+  async function api(action, data) {
+    const res = await fetch(GAS_URL, {
+      method: 'POST',
+      body: JSON.stringify(Object.assign({ action, idToken }, data)),
+    });
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || 'エラーが発生しました');
+    return j;
+  }
+
+  async function main() {
+    try {
+      await liff.init({ liffId: LIFF_ID });
+      if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+      idToken = liff.getIDToken();
+      const p = new URLSearchParams(location.search);
+      const page = p.get('page'), id = p.get('id');
+      if (page === 'kairan' && id) await showKairan(id);
+      else if (page === 'survey' && id) await showSurvey(id);
+      else showError('ページが見つかりません。LINEのメッセージから開いてください。');
+    } catch (e) {
+      showError(e.message || String(e));
+    }
+  }
+
+  /* ===== 回覧 ===== */
+  async function showKairan(id) {
+    const k = await api('getKairan', { id });
+    const bottom = h('div', { class: 'bottom' });
+
+    const draw = confirmed => {
+      if (k.status !== '配信済') {
+        bottom.replaceChildren(h('p', { class: 'muted center' }, 'プレビューのため確認ボタンは表示されません'));
+      } else if (confirmed) {
+        bottom.replaceChildren(h('button', { class: 'btn done', disabled: true }, '✓ 確認済み'));
+      } else {
+        const btn = h('button', { class: 'btn', onclick: async () => {
+          btn.disabled = true; btn.textContent = '送信中…';
+          try { await api('confirm', { id }); draw(true); }
+          catch (e) { alert(e.message); btn.disabled = false; btn.textContent = '確認しました'; }
+        } }, '確認しました');
+        bottom.replaceChildren(btn);
+      }
+    };
+    draw(k.confirmed);
+
+    render(
+      k.status !== '配信済' ? h('div', { class: 'banner' }, 'プレビュー（未配信）') : null,
+      h('div', { class: 'label' }, '回覧板'),
+      h('h1', {}, k.title),
+      k.sentAt ? h('p', { class: 'muted' }, k.sentAt + ' 配信') : null,
+      h('p', { class: 'muted small' }, '画像をタップすると拡大します'),
+      k.images.map(src => {
+        const img = h('img', { src, class: 'page', alt: '回覧' });
+        img.addEventListener('click', () => img.classList.toggle('zoom'));
+        return h('div', { class: 'pagewrap' }, img);
+      }),
+      bottom
+    );
+  }
+
+  /* ===== アンケート ===== */
+  async function showSurvey(id) {
+    const { survey: s, answer: prev } = await api('getSurvey', { id });
+    const form = h('div', {});
+    let collect;
+
+    if (s.type === '日程') {
+      const state = Object.assign({}, prev || {});
+      s.items.forEach(d => {
+        const btns = ['○', '△', '×'].map(v => h('button', {
+          type: 'button', class: 'choice' + (state[d] === v ? ' on' : ''),
+          onclick: () => { state[d] = v; btns.forEach(b => b.classList.toggle('on', b.textContent === v)); },
+        }, v));
+        form.append(h('div', { class: 'row' }, h('span', {}, d), h('span', { class: 'choices' }, btns)));
+      });
+      collect = () => {
+        const miss = s.items.filter(d => !state[d]);
+        if (miss.length) throw new Error('未回答の日があります：' + miss.join('、'));
+        const o = {}; s.items.forEach(d => { o[d] = state[d]; }); return o;
+      };
+
+    } else if (s.type === '出欠') {
+      const p = prev || {};
+      const yes = h('input', { type: 'radio', name: 'att', checked: p['出欠'] === '出席' });
+      const no = h('input', { type: 'radio', name: 'att', checked: p['出欠'] === '欠席' });
+      const adult = h('input', { type: 'number', min: 0, max: 20, inputmode: 'numeric', value: p['大人'] ?? 1 });
+      const child = h('input', { type: 'number', min: 0, max: 20, inputmode: 'numeric', value: p['子ども'] ?? 0 });
+      const note = h('textarea', { rows: 3, placeholder: '備考（任意）' });
+      note.value = p['備考'] || '';
+      const counts = h('div', { class: 'counts' }, h('label', {}, '大人 ', adult, ' 人'), h('label', {}, '子ども ', child, ' 人'));
+      const toggle = () => { counts.style.display = yes.checked ? '' : 'none'; };
+      yes.addEventListener('change', toggle); no.addEventListener('change', toggle); toggle();
+      form.append(
+        h('div', { class: 'row' }, h('label', { class: 'radio' }, yes, ' 出席'), h('label', { class: 'radio' }, no, ' 欠席')),
+        counts, note
+      );
+      collect = () => {
+        if (!yes.checked && !no.checked) throw new Error('出席・欠席を選んでください');
+        return {
+          '出欠': yes.checked ? '出席' : '欠席',
+          '大人': yes.checked ? Number(adult.value) || 0 : 0,
+          '子ども': yes.checked ? Number(child.value) || 0 : 0,
+          '備考': note.value.trim(),
+        };
+      };
+
+    } else { // 自由
+      const areas = s.items.map(q => {
+        const t = h('textarea', { rows: 3 });
+        t.value = (prev && prev[q]) || '';
+        form.append(h('label', { class: 'q' }, q), t);
+        return [q, t];
+      });
+      collect = () => {
+        const o = {}; areas.forEach(([q, t]) => { o[q] = t.value.trim(); });
+        if (!Object.values(o).some(Boolean)) throw new Error('回答を入力してください');
+        return o;
+      };
+    }
+
+    const label = prev ? '回答を更新する' : '送信する';
+    const msg = h('p', { class: 'center error-text' });
+    const submit = h('button', { class: 'btn', onclick: async () => {
+      let ans;
+      try { ans = collect(); } catch (e) { msg.textContent = e.message; return; }
+      submit.disabled = true; submit.textContent = '送信中…'; msg.textContent = '';
+      try {
+        await api('answer', { id, answer: ans });
+        render(h('div', { class: 'card center' },
+          h('p', { class: 'big' }, '✓ 回答しました'),
+          h('p', { class: 'muted' }, '内容を変更する場合は、もう一度メッセージから開いて送信してください。'),
+          liff.isInClient() ? h('button', { class: 'btn', onclick: () => liff.closeWindow() }, '閉じる') : null
+        ));
+      } catch (e) {
+        msg.textContent = e.message; submit.disabled = false; submit.textContent = label;
+      }
+    } }, label);
+
+    render(
+      h('div', { class: 'label' }, 'アンケート'),
+      h('h1', {}, s.title),
+      s.note ? h('p', {}, s.note) : null,
+      s.deadline ? h('p', { class: 'muted' }, '締切：' + s.deadline) : null,
+      prev ? h('div', { class: 'banner info' }, '回答済みです。内容を変更して再送信できます。') : null,
+      h('div', { class: 'card' }, form),
+      s.closed ? h('p', { class: 'center error-text' }, 'このアンケートは締め切られました') : [msg, submit]
+    );
+    if (s.closed) form.querySelectorAll('button, input, textarea').forEach(el => { el.disabled = true; });
+  }
+
+  main();
+</script>
+</body>
+</html>
